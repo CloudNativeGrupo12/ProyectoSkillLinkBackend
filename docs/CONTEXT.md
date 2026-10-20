@@ -13,16 +13,26 @@
 
 ## 2. Arquitectura
 
-Cloud Native y desacoplada, con cuatro componentes principales:
+Cloud Native y desacoplada en **Microservicios con Mensajería Asíncrona (RabbitMQ)**:
 
-1. **Frontend (Angular):** SPA adaptativa (Desktop/Mobile) con modo oscuro. Autenticación en cliente con MSAL.
-2. **Identidad (Azure Entra ID / MSAL):** OAuth2/OpenID Connect; el backend valida la firma y claims de los JWT.
-3. **API Gateway (AWS):** Punto de entrada unificado con CORS, throttling y enrutamiento hacia el backend.
-4. **Backend (Spring Boot, Java 21):** Arquitectura en capas con reglas de negocio y persistencia Spring Data JPA/Hibernate.
-5. **Base de datos (PostgreSQL en Docker):** Relacional normalizado con `JSONB`, `DATE`, `TIMESTAMP`.
+1. **Frontend (Angular):** SPA adaptativa (Desktop/Mobile) con modo oscuro. Autenticación con MSAL / IDaaS.
+2. **Identidad (Azure Entra ID / MSAL):** OAuth2/OpenID Connect; validación de JWT con Resource Server.
+3. **Core Service (`skilllink-core-service` :8080):** Dominio central, publicaciones, catálogos, autenticación y emisión de eventos.
+4. **Notification Service (`skilllink-notification-service` :8081):** Consumidor asíncrono RabbitMQ, despacho de avisos y monitor de Dead Letter Queues (DLQ).
+5. **RabbitMQ Admin Service (`skilllink-rabbitmq-admin` :8082):** API REST para administración dinámica de colas, exchanges y bindings.
+6. **Message Broker (RabbitMQ :5672 / :15672):** TopicExchange (`skilllink.events`), DirectExchange DLX (`skilllink.dlx`), 3 colas de negocio y 3 DLQs independientes.
+7. **Base de datos (PostgreSQL :5432):** Persistencia relacional normalizada.
 
 ```
-Angular → (token MSAL) → Azure Entra ID → AWS API Gateway → Controllers → Services → Repositories → PostgreSQL
+Frontend (Angular) ──(JWT)──► skilllink-core-service (8080) ──► PostgreSQL (5432)
+                                     │ (AMQP Topic)
+                                     ▼
+                             RabbitMQ (5672)
+                                 │       ▲
+          (skilllink.events)     │       │ (Gestión REST)
+                                 ▼       │
+        skilllink-notification-service (8081)  skilllink-rabbitmq-admin (8082)
+              (3 Colas + 3 DLQs)
 ```
 
 ## 3. Estructura de Directorios
@@ -30,22 +40,24 @@ Angular → (token MSAL) → Azure Entra ID → AWS API Gateway → Controllers 
 ```text
 ProyectoSkillLinkBackend/
 ├── AGENTS.md                         # Contexto operativo para asistentes de IA
-├── docs/                             # Documentación canónica (CONTEXT.md) y DDL de referencia
-└── SkillLink/                        # Backend Spring Boot + Maven (directorio de trabajo para comandos)
-    └── src/
-        ├── main/java/SkillLinkBackend/SkillLink/
-        │   ├── SkillLinkApplication.java   # @SpringBootApplication
-        │   ├── config/                     # Seguridad (JWT Azure MSAL), CORS, Beans, OpenAPI
-        │   ├── controller/                 # @RestController en /api/v1/...
-        │   ├── services/                   # Lógica de negocio @Service/@Transactional (solo DTOs)
-        │   ├── repositories/               # JpaRepository<Entity, ID>
-        │   ├── exceptions/                 # @RestControllerAdvice RFC 7807 (ProblemDetail)
-        │   └── models/
-        │       ├── entities/               # Entidades JPA (nunca expuestas)
-        │       ├── requests/               # DTOs de entrada Agregar*/Actualizar* (jakarta.validation)
-        │       └── dto/                    # DTOs de salida/transferencia
-        ├── main/resources/application.properties
-        └── test/
+├── docs/                             # Documentación técnica canónica y diagramas
+├── docker-compose.yml                # Orquestación (Postgres, RabbitMQ, 3 Microservicios)
+├── skilllink-core-service/           # Microservicio central (puerto 8080)
+│   ├── src/main/java/SkillLinkBackend/SkillLink/
+│   │   ├── config/                   # SecurityConfig, RabbitMQConfig, WebClientConfig
+│   │   ├── controller/               # REST controllers (/api/v1/...) y TestRabbitMQController
+│   │   ├── services/                 # Lógica transaccional de negocio
+│   │   ├── messaging/                # Productores y DTOs de eventos
+│   │   └── models/                   # entities, requests, dto
+├── skilllink-notification-service/   # Microservicio consumidor (puerto 8081)
+│   ├── src/main/java/SkillLinkBackend/Notifications/
+│   │   ├── consumers/                # PublicacionEventConsumer, SuscripcionEventConsumer, UsuarioEventConsumer, DlqConsumer
+│   │   ├── services/                 # NotificacionService (auditoría en memoria y métricas)
+│   │   └── controller/               # NotificationHealthController (/api/v1/notifications/...)
+└── skilllink-rabbitmq-admin/         # Microservicio de administración RabbitMQ (puerto 8082)
+    └── src/main/java/SkillLinkBackend/RabbitAdmin/
+        ├── controller/               # RabbitMQAdminController (/api/v1/admin/rabbitmq/...)
+        └── services/                 # RabbitMQAdminService (RabbitAdmin dinámico)
 ```
 
 ## 4. Modelo de Datos

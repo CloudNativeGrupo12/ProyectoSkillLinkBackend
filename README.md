@@ -28,26 +28,25 @@ Contenido clave disponible en la documentación:
 - [docs/EVIDENCIA-E2E.md](docs/EVIDENCIA-E2E.md) — matriz observada con tokens reales de Entra ID.
 - [docs/PRUEBA-EN-OTRA-MAQUINA.md](docs/PRUEBA-EN-OTRA-MAQUINA.md) — cómo clonar y probar todo en otra máquina (`run-local.sh`).
 
-## Inicio Rápido (Backend)
+## Inicio Rápido (Microservicios)
 
-El código fuente del backend Java se encuentra en la carpeta [`SkillLink/`](SkillLink):
+El backend está compuesto por 3 microservicios independientes con mensajería asíncrona via RabbitMQ:
 
-```bash
-cd SkillLink
-./mvnw clean compile
-# sin Docker (H2 en archivo) con el tenant real ya configurado:
-./run-local.sh            # Windows: .\run-local.ps1
-# con PostgreSQL:
-docker compose up -d db && ./mvnw spring-boot:run
-```
-
-Variables de seguridad (ver `docs/AZURE-ENTRA-ID.md`): `JWT_ISSUER`, `JWT_AUDIENCE`, `APP_WRITE_SCOPE=skilllink.write`, `APP_ADMIN_ROLE=ADMIN`, `CORS_ALLOWED_ORIGINS`.
-
-Para ejecutar las pruebas:
+1. **`skilllink-core-service/`** (puerto `8080`): API REST central, catálogo, seguridad OAuth2 y productor de eventos.
+2. **`skilllink-notification-service/`** (puerto `8081`): Consumidor de eventos y Dead Letter Queues (DLQ).
+3. **`skilllink-rabbitmq-admin/`** (puerto `8082`): API de administración dinámica de topología RabbitMQ.
 
 ```bash
-./mvnw test
+# Ejecutar pruebas de los 3 microservicios
+cd skilllink-core-service && ./mvnw test
+cd ../skilllink-notification-service && ./mvnw test
+cd ../skilllink-rabbitmq-admin && ./mvnw test
+
+# Levantar todos los servicios e infraestructura con Docker Compose
+docker compose up -d
 ```
+
+Consola de gestión de RabbitMQ: [http://localhost:15672](http://localhost:15672) (`guest` / `guest`).
 
 ### Tecnologías Principales
 

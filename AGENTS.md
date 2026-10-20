@@ -8,85 +8,59 @@ Documentación canónica extendida: [`docs/CONTEXT.md`](docs/CONTEXT.md).
 
 ## Proyecto
 
-Marketplace chileno "worker-first": conecta trabajadores independientes (técnicos, artesanos, profesionales) con clientes. Prioriza el perfil del oferente (portafolio, certificaciones, comunas de cobertura, tarifas). Backend en `SkillLink/`.
+Marketplace chileno "worker-first": conecta trabajadores independientes (técnicos, artesanos, profesionales) con clientes. Prioriza el perfil del oferente (portafolio, certificaciones, comunas de cobertura, tarifas).
+
+Backend basado en **Arquitectura de Microservicios Desacoplados con RabbitMQ**:
+1. **`skilllink-core-service/`** (puerto `8080`): Catálogo, publicaciones, personas, seguridad OAuth2/JWT y productor de eventos.
+2. **`skilllink-notification-service/`** (puerto `8081`): Consumidor asíncrono de eventos, simulador de notificaciones y receptor de las 3 Dead Letter Queues (DLQ).
+3. **`skilllink-rabbitmq-admin/`** (puerto `8082`): Microservicio de administración y gestión dinámica de topología RabbitMQ (colas, exchanges, bindings).
 
 ## Stack (verificado en `pom.xml`)
 
 - Java 21, Spring Boot **4.1.1**
-- Spring Data JPA, Spring Security, Validation, WebMVC, WebFlux, RestClient, Lombok
+- Spring Data JPA, Spring Security, Validation, WebMVC, WebFlux, RestClient, Spring AMQP (RabbitMQ), Lombok
 - PostgreSQL (en contenedor Docker)
-- Maven Wrapper (`mvnw`) — **los comandos se ejecutan con el directorio de trabajo en `./SkillLink`**
+- RabbitMQ 3.13 con Management UI (`5672` AMQP, `15672` Web UI)
+- Maven Wrapper (`mvnw`) independiente en cada microservicio
 
 ## Comandos
 
 ```bash
-cd SkillLink
-./mvnw clean compile     # compilar
-./mvnw test              # pruebas
-./mvnw spring-boot:run   # ejecutar
+# skilllink-core-service (8080)
+cd skilllink-core-service && ./mvnw clean test && ./mvnw spring-boot:run
+
+# skilllink-notification-service (8081)
+cd skilllink-notification-service && ./mvnw clean test && ./mvnw spring-boot:run
+
+# skilllink-rabbitmq-admin (8082)
+cd skilllink-rabbitmq-admin && ./mvnw clean test && ./mvnw spring-boot:run
+
+# Levantar infraestructura completa con Docker
+docker compose up -d
 ```
 
-## Arquitectura en capas (paquete base `SkillLinkBackend.SkillLink`)
+## Topología de Mensajería RabbitMQ (3 Colas + 3 DLQs)
 
-| Capa | Responsabilidad |
-| :-- | :-- |
-| `config/` | `@Configuration`, Spring Security (JWT Azure MSAL), CORS, Beans, OpenAPI |
-| `controller/` | `@RestController` en `@RequestMapping("/api/v1/...")`. Recibe DTOs de `models/requests/`, responde con DTOs de `models/dto/` |
-| `services/` | Interfaces + `@Service`/`@Transactional`. **Opera exclusivamente con DTOs**; contiene la conversión entidad↔DTO |
-| `repositories/` | Interfaces que extienden `JpaRepository<Entity, ID>` |
-| `models/entities/` | Entidades JPA. Nunca se exponen al exterior |
-| `models/requests/` | DTOs de entrada: `Agregar*` (POST) y `Actualizar*` (PUT/PATCH), con `jakarta.validation` |
-| `models/dto/` | DTOs de salida/transferencia para respuestas |
-| `exceptions/` | `@RestControllerAdvice` con RFC 7807 (`ProblemDetail`) |
+| Recurso | Nombre | Tipo | Destino / Enrutamiento |
+| :--- | :--- | :--- | :--- |
+| Exchange Negocio | `skilllink.events` | `TopicExchange` | Durable |
+| Exchange Fallos | `skilllink.dlx` | `DirectExchange` | Durable |
+| **Cola 1 (Publicaciones)** | `skilllink.publicaciones.queue` | `Queue` | R.K: `publicacion.#` -> DLQ: `dlq.skilllink.publicaciones` |
+| **Cola 2 (Suscripciones)** | `skilllink.suscripciones.queue` | `Queue` | R.K: `suscripcion.#` -> DLQ: `dlq.skilllink.suscripciones` |
+| **Cola 3 (Usuarios)** | `skilllink.usuarios.queue` | `Queue` | R.K: `usuario.#` -> DLQ: `dlq.skilllink.usuarios` |
+| **DLQ 1** | `skilllink.publicaciones.dlq` | `Queue` | R.K: `dlq.skilllink.publicaciones` en `skilllink.dlx` |
+| **DLQ 2** | `skilllink.suscripciones.dlq` | `Queue` | R.K: `dlq.skilllink.suscripciones` en `skilllink.dlx` |
+| **DLQ 3** | `skilllink.usuarios.dlq` | `Queue` | R.K: `dlq.skilllink.usuarios` en `skilllink.dlx` |
 
-> [!IMPORTANT]
-> **Regla de Oro (DTOs obligatorios):** NUNCA usar entidades de `models/entities/` en firmas de controladores o lógica expuesta de servicios, ni exponerlas al cliente. Los métodos reciben y devuelven siempre DTOs (`models/requests/` o `models/dto/`); la conversión con la entidad JPA se hace dentro del servicio.
+## Regla de Oro (DTOs obligatorios)
+NUNCA usar entidades JPA en firmas de controladores ni exponerlas al cliente o por mensajes. Los métodos y consumidores reciben y devuelven siempre DTOs o records inmutables (`records`); la conversión con la entidad JPA se hace dentro del servicio.
 
-## Convenciones de código
+## Endpoints de Verificación y Demostración
 
-- **Lombok:** usar `@Getter`/`@Setter`. EVITAR `@Data` y `@ToString` en entidades con `@OneToMany`/`@ManyToMany` (bucles en `hashCode()`/`toString()`).
-- **Fetch:** `FetchType.LAZY` por defecto en `@ManyToOne` y `@ManyToMany` (evitar N+1).
-- **Tipos:** `BigDecimal` para precios (`NUMERIC(10,2)`); `LocalDate` para fechas; `LocalDateTime` para timestamps; campos JSON con Hibernate `JdbcTypeCode(SqlTypes.JSON)`.
-- **Validaciones:** `jakarta.validation.constraints` (`@NotBlank`, `@NotNull`, `@Email`, `@PositiveOrZero`).
-- **Seguridad:** validar JWT de Azure Entra ID; verificar que el usuario autenticado sea dueño del `Perfil`/`Publicacion` antes de `PUT`/`DELETE`.
-
-## Modelo de datos (resumen)
-
-Schema de referencia: `docs/bd-ejemplo.sql`
-
-- `personas` → roles `clientes` / `trabajadores` (**multi-rol: una persona puede ser ambos**)
-- `perfiles` (username único), `publicaciones` (precio_min/max, moneda, duración), `curriculums` (con `experiencia_json` JSONB), `certificaciones`
-- `servicios` ↔ `categorias_servicio` (N:M), jerarquía geográfica `paises` → `regiones` → `ciudades` → `comunas` (N:M con clientes y trabajadores)
-- `membresias` (Gratuito, Pro, Premium)
-
-## Seguridad (EV1)
-
-- `config/SecurityConfig.java`: Resource Server OAuth2 (firma + `iss` + `aud` + `exp`), `AuthoritiesConverter` (`scp`/`scope` → `SCOPE_*`, `roles` → `ROLE_*`), respuestas 401/403 en `application/problem+json`.
-- Política: `/api/v1/public/**` y `GET` de catálogos públicos; escritura de recursos de usuario → `SCOPE_skilllink.write`; `/api/v1/admin/**` y escritura de catálogos maestros → `ROLE_ADMIN`; resto de `/api/**` autenticado.
-- Propiedad del recurso: los servicios comparan el email del token con la `Persona` dueña (admin omite la verificación).
-- Valores por entorno: `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_JWK_SET_URI`, `APP_WRITE_SCOPE`, `APP_ADMIN_ROLE`, `CORS_ALLOWED_ORIGINS` (ver `docs/AZURE-ENTRA-ID.md`).
-- Modelo de lectura para la SPA: `services/CatalogoService` + `controller/CatalogoController` (`/api/v1/catalogo/**`), onboarding automático en `GET /api/v1/usuarios/me`.
-- Matriz 200/401/403 automatizada: `src/test/java/.../SeguridadMatrizTests.java`.
-
-## Perfiles de ejecución
-
-| Perfil | Base de datos | Uso |
-| :-- | :-- | :-- |
-| `dev` (defecto) | PostgreSQL local (`docker compose up db`) | desarrollo |
-| `local` | H2 en archivo `./data/` | desarrollo sin Docker |
-| `prod` | PostgreSQL por variables (`DB_URL`, `DB_USERNAME`, `DB_PASSWORD`) | AWS (RDS) |
-| `test` | H2 en memoria | `./mvnw test` |
-
-`DataSeeder` carga datos de demostración cuando la base está vacía (`APP_SEED_ENABLED`).
-
-## Estado actual (verificado en el repo)
-
-| Capa | Estado |
-| :-- | :-- |
-| `models/entities/` | ✅ 15 entidades JPA (incluye `SuscripcionInteres`) |
-| `models/requests/` y `models/dto/` | ✅ completos (incluye `dto/catalogo/*` para la SPA) |
-| `config/`, `controller/`, `services/`, `repositories/` | ✅ implementados |
-| `exceptions/` | ✅ `GlobalExceptionHandler` RFC 7807 |
-| `application*.properties` | ✅ perfiles `dev`, `local`, `prod`, `test` |
-| Tests | ✅ `SkillLinkApplicationTests`, `SeguridadMatrizTests` (matriz 200/401/403) |
-| Despliegue | ✅ `Dockerfile`, `docker-compose.yml`, `deploy/aws`, `deploy/azure`, `docs/AWS-DESPLIEGUE.md` |
+- `GET http://localhost:8080/api/v1/test/rabbitmq/estado`: Estado de topología en Core.
+- `POST http://localhost:8080/api/v1/test/rabbitmq/publicacion`: Emite evento normal a `skilllink.publicaciones.queue`.
+- `POST http://localhost:8080/api/v1/test/rabbitmq/disparar-error-dlq`: Emite evento forzado a fallar -> `skilllink.publicaciones.dlq`.
+- `GET http://localhost:8081/api/v1/notifications/stats`: Métricas de consumo y DLQ en Notification Service.
+- `GET http://localhost:8081/api/v1/notifications/dlq`: Historial de mensajes descartados a DLQ con headers `x-death`.
+- `GET http://localhost:8082/api/v1/admin/rabbitmq/queues`: Listado e inspección de colas en RabbitMQ Admin.
+- `http://localhost:15672`: Consola RabbitMQ Management UI (`guest` / `guest`).
