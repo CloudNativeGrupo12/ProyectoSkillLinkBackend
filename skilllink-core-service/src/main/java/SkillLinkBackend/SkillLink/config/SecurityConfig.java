@@ -89,6 +89,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/api/v1/public/**").permitAll()
                         .requestMatchers("/api/v1/test/rabbitmq/**").permitAll()
+                        .requestMatchers("/api/v1/test/kafka/**").permitAll()
                         // Datos de contacto de un perfil: lectura protegida (usuario autenticado)
                         .requestMatchers(HttpMethod.GET, "/api/v1/catalogo/perfiles/**", "/api/v1/perfiles/**").authenticated()
                         .requestMatchers(HttpMethod.GET, CATALOGOS_PUBLICOS).permitAll()
