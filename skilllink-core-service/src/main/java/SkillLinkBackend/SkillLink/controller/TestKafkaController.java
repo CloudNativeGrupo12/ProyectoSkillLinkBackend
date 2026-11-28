@@ -6,7 +6,12 @@ import SkillLinkBackend.SkillLink.messaging.events.TrabajadorEventoEvent;
 import SkillLinkBackend.SkillLink.messaging.producers.SkillLinkKafkaProducer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.kafka.KafkaException;
+import org.springframework.kafka.support.SendResult;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,6 +24,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Controlador de prueba y benchmarking para Apache Kafka (Evaluación 3).
@@ -33,6 +40,9 @@ public class TestKafkaController {
 
     private final SkillLinkKafkaProducer kafkaProducer;
 
+    @Value("${KAFKA_TOPIC_REPLICATION_FACTOR:1}")
+    private int factorReplicacion;
+
     @GetMapping("/estado")
     public ResponseEntity<Map<String, Object>> estado() {
         Map<String, Object> status = new LinkedHashMap<>();
@@ -46,8 +56,8 @@ public class TestKafkaController {
                 KafkaTopicConfig.TOPIC_TRABAJADOR_EVENTOS_DLT,
                 KafkaTopicConfig.TOPIC_PUBLICACION_INTERACCIONES_DLT
         ));
-        status.put("particiones_por_topico", 3);
-        status.put("factor_replicacion", 1);
+        status.put("particiones_por_topico", KafkaTopicConfig.PARTICIONES);
+        status.put("factor_replicacion", factorReplicacion);
         status.put("retencion_dias", Map.of(
                 KafkaTopicConfig.TOPIC_TRABAJADOR_EVENTOS, 30,
                 KafkaTopicConfig.TOPIC_PUBLICACION_INTERACCIONES, 7
@@ -56,7 +66,7 @@ public class TestKafkaController {
     }
 
     @PostMapping("/trabajador/evento")
-    public ResponseEntity<Map<String, Object>> dispararEventoTrabajador(
+    public CompletableFuture<ResponseEntity<Map<String, Object>>> dispararEventoTrabajador(
             @RequestParam(defaultValue = "1") Long trabajadorId,
             @RequestParam(defaultValue = "CERTIFICACION_AGREGADA") String tipoEvento,
             @RequestParam(defaultValue = "Certificación SEC Clase B") String detalle,
@@ -79,19 +89,17 @@ public class TestKafkaController {
                 LocalDateTime.now()
         );
 
-        kafkaProducer.publicarEventoTrabajador(evento);
-
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("mensaje", "Evento emitido hacia Kafka exitosamente");
         response.put("topic", KafkaTopicConfig.TOPIC_TRABAJADOR_EVENTOS);
         response.put("key", trabajadorId.toString());
         response.put("eventId", evento.eventId());
         response.put("forzarError", forzarError);
-        return ResponseEntity.ok(response);
+        return confirmarPublicacion(kafkaProducer.publicarEventoTrabajador(evento), response);
     }
 
     @PostMapping("/publicacion/interaccion")
-    public ResponseEntity<Map<String, Object>> dispararInteraccionPublicacion(
+    public CompletableFuture<ResponseEntity<Map<String, Object>>> dispararInteraccionPublicacion(
             @RequestParam(defaultValue = "101") Long publicacionId,
             @RequestParam(defaultValue = "1") Long trabajadorId,
             @RequestParam(defaultValue = "1") Long categoriaId,
@@ -118,15 +126,39 @@ public class TestKafkaController {
                 LocalDateTime.now()
         );
 
-        kafkaProducer.publicarInteraccionPublicacion(evento);
-
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("mensaje", "Interacción emitida hacia Kafka exitosamente");
         response.put("topic", KafkaTopicConfig.TOPIC_PUBLICACION_INTERACCIONES);
         response.put("key", publicacionId.toString());
         response.put("eventId", evento.eventId());
         response.put("forzarError", forzarError);
-        return ResponseEntity.ok(response);
+        return confirmarPublicacion(kafkaProducer.publicarInteraccionPublicacion(evento), response);
+    }
+
+    private CompletableFuture<ResponseEntity<Map<String, Object>>> confirmarPublicacion(
+            CompletableFuture<SendResult<String, Object>> envio, Map<String, Object> response) {
+        return envio.orTimeout(15, TimeUnit.SECONDS).handle((result, error) -> {
+            if (error != null) {
+                return errorPublicacion(error);
+            }
+            response.put("partition", result.getRecordMetadata().partition());
+            response.put("offset", result.getRecordMetadata().offset());
+            return ResponseEntity.ok(response);
+        });
+    }
+
+    @ExceptionHandler(KafkaException.class)
+    public ResponseEntity<Map<String, Object>> falloKafka(KafkaException error) {
+        return errorPublicacion(error);
+    }
+
+    private ResponseEntity<Map<String, Object>> errorPublicacion(Throwable error) {
+        log.warn("Kafka no confirmó la publicación", error);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
+                "title", "Publicación Kafka sin confirmación",
+                "detail", "Comprueba el estado de los brokers y consulta el evento antes de volver a enviarlo.",
+                "status", HttpStatus.SERVICE_UNAVAILABLE.value()
+        ));
     }
 
     @PostMapping("/trabajador/evento/batch")

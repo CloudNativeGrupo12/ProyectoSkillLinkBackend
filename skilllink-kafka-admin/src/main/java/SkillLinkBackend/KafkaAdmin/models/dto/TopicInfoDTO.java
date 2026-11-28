@@ -7,5 +7,7 @@ public record TopicInfoDTO(
         int particiones,
         int factorReplicacion,
         boolean esInterno,
-        List<Integer> particionIds
+        List<Integer> particionIds,
+        Long retencionMs,
+        String politicaLimpieza
 ) {}

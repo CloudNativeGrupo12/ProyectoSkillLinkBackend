@@ -1,0 +1,161 @@
+python3 - <<'SKILLLINK_BROKERS'
+import ipaddress
+import json
+import re
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+region = "us-east-1"
+output = Path.home() / "aws-ep6-brokers.json"
+report = {"ObservedUtc": datetime.now(timezone.utc).isoformat(), "Region": region}
+
+commands = r"""#!/bin/bash
+set -u
+echo "SERVICIO CORE SYSTEMD"
+systemctl is-active skilllink.service 2>/dev/null || true
+if ! command -v docker >/dev/null; then
+  echo "Docker no está disponible en este host."
+  exit 0
+fi
+echo "CONTENEDORES SKILLLINK"
+docker ps -a --filter 'name=skilllink-' --format '{{.Names}} | {{.Status}}'
+
+running() {
+  docker ps --format '{{.Names}}' | grep -Fxq "$1"
+}
+
+echo "RABBITMQ"
+rabbit=''
+for node in skilllink-rabbitmq-2 skilllink-rabbitmq; do
+  if running "$node"; then
+    rabbit="$node"
+    break
+  fi
+done
+if [ -n "$rabbit" ]; then
+  echo "Consulta desde $rabbit"
+  docker exec "$rabbit" rabbitmqctl -q cluster_status --formatter json |
+    python3 -c 'import sys,json; d=json.load(sys.stdin); print(json.dumps({k:d.get(k) for k in ("running_nodes","disk_nodes","partitions")},ensure_ascii=False))'
+  docker exec "$rabbit" rabbitmqctl -q list_queues name durable type
+  docker exec "$rabbit" rabbitmqctl -q list_exchanges name type | grep '^skilllink\.' || true
+else
+  echo "Sin contenedores RabbitMQ de SkillLink en ejecución."
+fi
+
+echo "KAFKA"
+kafka=''
+bootstrap=''
+for node in kafka kafka-2 kafka-3; do
+  if running "skilllink-$node"; then
+    kafka="skilllink-$node"
+    bootstrap="$node:29092"
+    break
+  fi
+done
+if [ -n "$kafka" ]; then
+  echo "Consulta desde $kafka"
+  timeout 20 docker exec "$kafka" kafka-broker-api-versions --bootstrap-server "$bootstrap" |
+    grep -E '\(id: [0-9]+' || true
+  for topic in skilllink.trabajador.eventos skilllink.publicacion.interacciones; do
+    timeout 15 docker exec "$kafka" kafka-topics --bootstrap-server "$bootstrap" --describe --topic "$topic"
+  done
+else
+  echo "Sin contenedores Kafka de SkillLink en ejecución."
+fi
+
+echo "ZOOKEEPER"
+for node in skilllink-zookeeper skilllink-zookeeper-2 skilllink-zookeeper-3; do
+  if running "$node"; then
+    printf '%s ' "$node"
+    timeout 6 docker exec "$node" sh -c 'printf srvr | nc -w 2 127.0.0.1 2181' |
+      grep '^Mode:' || echo 'modo sin confirmar'
+  fi
+done
+"""
+
+
+def aws(service, operation, *options, body=None):
+    command = ["aws", service, operation, "--region", region, "--output", "json", "--no-cli-pager", *options]
+    if body is not None:
+        command += ["--cli-input-json", json.dumps(body)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=35)
+    if result.returncode:
+        error = re.search(r"\(([A-Za-z0-9]+)\) when calling", result.stderr)
+        raise RuntimeError(f"{service} {operation}: {error[1] if error else 'error de AWS CLI'}")
+    return json.loads(result.stdout) if result.stdout.strip() else {}
+
+
+def only(items, label):
+    if len(items) != 1:
+        raise RuntimeError(f"{label}: se esperaba un resultado y aparecieron {len(items)}.")
+    return items[0]
+
+
+def inspect():
+    api_id = "vya4gflqgj"
+    api = aws("apigatewayv2", "get-api", "--api-id", api_id)
+    if api.get("Name") != "skilllink-api":
+        raise RuntimeError("El API encontrado no coincide con skilllink-api.")
+    report["ApiId"] = api_id
+    routes = aws("apigatewayv2", "get-routes", "--api-id", api_id)["Items"]
+    route = only([r for r in routes if r.get("RouteKey") == "ANY /{proxy+}"], "Ruta pública de Core")
+    integration = aws("apigatewayv2", "get-integration", "--api-id", api_id,
+                      "--integration-id", route["Target"].removeprefix("integrations/"))
+    origin = urlsplit(integration.get("IntegrationUri", ""))
+    if origin.scheme not in {"http", "https"} or not origin.hostname or origin.username:
+        raise RuntimeError("El origen no permite identificar el host EC2 documentado.")
+    hostname = origin.hostname
+    report["CoreHost"] = hostname
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        field = "private-dns-name" if hostname.endswith(".internal") else "dns-name"
+    else:
+        field = "private-ip-address" if address.is_private else "ip-address"
+    reservations = aws("ec2", "describe-instances", "--filters", f"Name={field},Values={hostname}",
+                       "Name=instance-state-name,Values=running")["Reservations"]
+    instance = only([i for reservation in reservations for i in reservation["Instances"]], "Instancia de Core")
+    instance_id = instance["InstanceId"]
+    report["InstanceId"] = instance_id
+    managed = aws("ssm", "describe-instance-information", "--filters",
+                  f"Key=InstanceIds,Values={instance_id}")["InstanceInformationList"]
+    if not managed or managed[0].get("PingStatus") != "Online":
+        report["SSM"] = "La instancia de Core no figura en línea en Systems Manager."
+        return
+    if managed[0].get("PlatformType") != "Linux":
+        raise RuntimeError("La instancia administrada no es Linux.")
+    submission = aws("ssm", "send-command", body={
+        "InstanceIds": [instance_id],
+        "DocumentName": "AWS-RunShellScript",
+        "Comment": "EP6 SkillLink - comprobacion de brokers de solo lectura",
+        "Parameters": {"commands": [commands], "executionTimeout": ["100"]},
+        "TimeoutSeconds": 120,
+    })
+    command_id = submission["Command"]["CommandId"]
+    report["CommandId"] = command_id
+    for _ in range(36):
+        try:
+            invocation = aws("ssm", "get-command-invocation", "--instance-id", instance_id, "--command-id", command_id)
+        except RuntimeError as error:
+            if "InvocationDoesNotExist" not in str(error):
+                raise
+        else:
+            if invocation["Status"] not in {"Pending", "InProgress", "Delayed", "Cancelling"}:
+                report["SSM"] = invocation["Status"]
+                report["HostObservations"] = invocation.get("StandardOutputContent", "")
+                return
+        time.sleep(3)
+    report["SSM"] = "Resultado pendiente. Usa CommandId para recuperar la invocación."
+
+
+try:
+    inspect()
+except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, KeyError) as error:
+    report["Error"] = str(error)
+output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+print(json.dumps(report, ensure_ascii=False, indent=2))
+print(f"Evidencia guardada en {output}")
+SKILLLINK_BROKERS

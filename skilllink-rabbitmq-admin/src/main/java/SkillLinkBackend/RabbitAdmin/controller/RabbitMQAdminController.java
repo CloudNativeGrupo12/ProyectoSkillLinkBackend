@@ -1,6 +1,7 @@
 package SkillLinkBackend.RabbitAdmin.controller;
 
 import SkillLinkBackend.RabbitAdmin.models.dto.QueueInfoDto;
+import SkillLinkBackend.RabbitAdmin.models.dto.RabbitNodeDto;
 import SkillLinkBackend.RabbitAdmin.models.requests.CrearBindingRequest;
 import SkillLinkBackend.RabbitAdmin.models.requests.CrearExchangeRequest;
 import SkillLinkBackend.RabbitAdmin.models.requests.CrearQueueRequest;
@@ -42,6 +43,11 @@ public class RabbitMQAdminController {
     @GetMapping("/queues")
     public ResponseEntity<List<QueueInfoDto>> listarColas() {
         return ResponseEntity.ok(adminService.listarColas());
+    }
+
+    @GetMapping("/nodes")
+    public List<RabbitNodeDto> listarNodos() {
+        return adminService.listarNodos();
     }
 
     @GetMapping("/queues/{name}")

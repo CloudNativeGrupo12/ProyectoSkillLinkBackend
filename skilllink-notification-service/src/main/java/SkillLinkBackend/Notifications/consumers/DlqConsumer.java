@@ -23,7 +23,7 @@ public class DlqConsumer {
             "skilllink.publicaciones.dlq",
             "skilllink.suscripciones.dlq",
             "skilllink.usuarios.dlq"
-    })
+    }, containerFactory = "rabbitDlqListenerContainerFactory")
     public void procesarMensajeFallido(Message message) {
         String payload = new String(message.getBody(), StandardCharsets.UTF_8);
         Map<String, Object> headers = message.getMessageProperties().getHeaders();
@@ -37,6 +37,7 @@ public class DlqConsumer {
         Object reintentos = 0;
 
         Map<String, Object> detalles = new HashMap<>();
+        detalles.put("colaDlq", message.getMessageProperties().getConsumerQueue());
 
         if (xDeathList != null && !xDeathList.isEmpty()) {
             Map<String, Object> deathHeader = xDeathList.get(0);

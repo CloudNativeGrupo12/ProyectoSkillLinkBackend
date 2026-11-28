@@ -28,7 +28,7 @@ public class DeadLetterTopicConsumer {
         @KafkaListener(topics = {
                         "skilllink.trabajador.eventos.DLT",
                         "skilllink.publicacion.interacciones.DLT"
-        }, groupId = "group-dlt-audit", containerFactory = "kafkaListenerContainerFactory")
+        }, groupId = "group-dlt-audit", containerFactory = "dltKafkaListenerContainerFactory")
         public void procesarMensajeEnDlt(
                         @Payload String payloadRaw,
                         @Header(KafkaHeaders.RECEIVED_TOPIC) String dltTopic,

@@ -1,6 +1,7 @@
 package SkillLinkBackend.RabbitAdmin.services;
 
 import SkillLinkBackend.RabbitAdmin.models.dto.QueueInfoDto;
+import SkillLinkBackend.RabbitAdmin.models.dto.RabbitNodeDto;
 import SkillLinkBackend.RabbitAdmin.models.requests.CrearBindingRequest;
 import SkillLinkBackend.RabbitAdmin.models.requests.CrearExchangeRequest;
 import SkillLinkBackend.RabbitAdmin.models.requests.CrearQueueRequest;
@@ -16,7 +17,11 @@ import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.core.QueueInformation;
 import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.core.RabbitAdmin;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -32,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class RabbitMQAdminService {
 
     private final RabbitAdmin rabbitAdmin;
+    private final RestClient rabbitManagementClient;
 
     // Registro de colas gestionadas dinámicamente o del sistema
     private final Set<String> colasRegistradas = ConcurrentHashMap.newKeySet();
@@ -45,6 +51,15 @@ public class RabbitMQAdminService {
                 "skilllink.suscripciones.dlq",
                 "skilllink.usuarios.dlq"
         ));
+    }
+
+    public List<RabbitNodeDto> listarNodos() {
+        try {
+            var nodos = rabbitManagementClient.get().uri("/api/nodes").retrieve().body(RabbitNodeDto[].class);
+            return nodos == null ? List.of() : List.of(nodos);
+        } catch (RestClientException error) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "RabbitMQ Management no está disponible.", error);
+        }
     }
 
     public QueueInfoDto crearQueue(CrearQueueRequest req) {

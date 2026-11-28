@@ -1,0 +1,200 @@
+{
+  "ObservedUtc": "2026-11-27T19:34:48.648555+00:00",
+  "Region": "us-east-1",
+  "Api": "skilllink-api",
+  "ApiId": "vya4gflqgj",
+  "Endpoint": "https://vya4gflqgj.execute-api.us-east-1.amazonaws.com",
+  "Stage": "$default",
+  "DeploymentId": "lla8ql",
+  "Changed": true,
+  "Authorizer": {
+    "Name": "skilllink-entra-jwt",
+    "AuthorizerId": "b1xjpt",
+    "AuthorizerType": "JWT",
+    "IdentitySource": [
+      "$request.header.Authorization"
+    ],
+    "JwtConfiguration": {
+      "Audience": [
+        "393a4087-9e4d-41c4-a0ce-1755b1ba0d2f"
+      ],
+      "Issuer": "https://login.microsoftonline.com/72fd0b5a-8a6a-4cff-89f6-bde961f7e250/v2.0"
+    }
+  },
+  "Routes": [
+    {
+      "RouteKey": "GET /api/v1/auth/me",
+      "AuthorizationType": "JWT",
+      "AuthorizationScopes": [
+        "skilllink.read",
+        "skilllink.write"
+      ],
+      "AuthorizerId": "b1xjpt",
+      "Target": "integrations/rrl5r4m"
+    },
+    {
+      "RouteKey": "GET /api/v1/usuarios/me",
+      "AuthorizationType": "JWT",
+      "AuthorizationScopes": [
+        "skilllink.read",
+        "skilllink.write"
+      ],
+      "AuthorizerId": "b1xjpt",
+      "Target": "integrations/rrl5r4m"
+    },
+    {
+      "RouteKey": "GET /api/v1/catalogo/perfiles/por-trabajador/{id}",
+      "AuthorizationType": "JWT",
+      "AuthorizationScopes": [
+        "skilllink.read",
+        "skilllink.write"
+      ],
+      "AuthorizerId": "b1xjpt",
+      "Target": "integrations/rrl5r4m"
+    },
+    {
+      "RouteKey": "GET /api/v1/admin/ping",
+      "AuthorizationType": "JWT",
+      "AuthorizationScopes": [
+        "skilllink.read",
+        "skilllink.write"
+      ],
+      "AuthorizerId": "b1xjpt",
+      "Target": "integrations/rrl5r4m"
+    },
+    {
+      "RouteKey": "GET /api/v1/admin/suscripciones",
+      "AuthorizationType": "JWT",
+      "AuthorizationScopes": [
+        "skilllink.read",
+        "skilllink.write"
+      ],
+      "AuthorizerId": "b1xjpt",
+      "Target": "integrations/rrl5r4m"
+    },
+    {
+      "RouteKey": "POST /api/v1/auth/write-check",
+      "AuthorizationType": "JWT",
+      "AuthorizationScopes": [
+        "skilllink.write"
+      ],
+      "AuthorizerId": "b1xjpt",
+      "Target": "integrations/rrl5r4m"
+    },
+    {
+      "RouteKey": "POST /api/v1/catalogo/publicaciones",
+      "AuthorizationType": "JWT",
+      "AuthorizationScopes": [
+        "skilllink.read",
+        "skilllink.write"
+      ],
+      "AuthorizerId": "b1xjpt",
+      "Target": "integrations/rrl5r4m"
+    },
+    {
+      "RouteKey": "DELETE /api/v1/catalogo/publicaciones/{id}",
+      "AuthorizationType": "JWT",
+      "AuthorizationScopes": [
+        "skilllink.read",
+        "skilllink.write"
+      ],
+      "AuthorizerId": "b1xjpt",
+      "Target": "integrations/rrl5r4m"
+    }
+  ],
+  "HttpProbes": [
+    {
+      "check": "Salud de Core",
+      "method": "GET",
+      "url": "https://vya4gflqgj.execute-api.us-east-1.amazonaws.com/api/v1/public/health",
+      "expected": [
+        200
+      ],
+      "passed": true,
+      "status": 200,
+      "gatewayRequestId": "Hg81zgWxIAMEaxg=",
+      "contentType": "application/json",
+      "allowedOrigin": null
+    },
+    {
+      "check": "Catálogo público consultado desde AWS",
+      "method": "GET",
+      "url": "https://vya4gflqgj.execute-api.us-east-1.amazonaws.com/api/v1/catalogo/publicaciones?limite=1",
+      "expected": [
+        200
+      ],
+      "passed": true,
+      "status": 200,
+      "gatewayRequestId": "Hg812jGjIAMEaJg=",
+      "contentType": "application/json",
+      "allowedOrigin": null
+    },
+    {
+      "check": "Ruta privada sin JWT",
+      "method": "GET",
+      "url": "https://vya4gflqgj.execute-api.us-east-1.amazonaws.com/api/v1/auth/me",
+      "expected": [
+        401
+      ],
+      "passed": true,
+      "status": 401,
+      "gatewayRequestId": "Hg815ij4oAMESjA=",
+      "contentType": "application/json",
+      "allowedOrigin": null
+    },
+    {
+      "check": "Ruta privada con JWT inválido",
+      "method": "GET",
+      "url": "https://vya4gflqgj.execute-api.us-east-1.amazonaws.com/api/v1/auth/me",
+      "expected": [
+        401
+      ],
+      "passed": true,
+      "status": 401,
+      "gatewayRequestId": "Hg815hCLoAMESEQ=",
+      "contentType": "application/json",
+      "allowedOrigin": null
+    },
+    {
+      "check": "Frontend publicado",
+      "method": "GET",
+      "url": "https://brls0f6x44.execute-api.us-east-1.amazonaws.com",
+      "expected": [
+        200
+      ],
+      "passed": true,
+      "status": 200,
+      "gatewayRequestId": "Hg815hoCIAMEabA=",
+      "contentType": "text/html",
+      "allowedOrigin": null
+    },
+    {
+      "check": "Una misma API en frontend y Gateway",
+      "method": "GET",
+      "url": "https://brls0f6x44.execute-api.us-east-1.amazonaws.com/config.json",
+      "expected": [
+        200
+      ],
+      "passed": true,
+      "status": 200,
+      "gatewayRequestId": "Hg816gHXIAMESig=",
+      "contentType": "application/json",
+      "allowedOrigin": null,
+      "apiBaseMatches": true
+    },
+    {
+      "check": "Preflight de la SPA",
+      "method": "OPTIONS",
+      "url": "https://vya4gflqgj.execute-api.us-east-1.amazonaws.com/api/v1/auth/me",
+      "expected": [
+        200,
+        204
+      ],
+      "passed": true,
+      "status": 200,
+      "gatewayRequestId": "Hg817hLtoAMES-w=",
+      "contentType": null,
+      "allowedOrigin": "https://brls0f6x44.execute-api.us-east-1.amazonaws.com"
+    }
+  ]
+}

@@ -1,3 +1,24 @@
+x-zookeeper-environment: &zookeeper-environment
+  ZOOKEEPER_CLIENT_PORT: 2181
+  ZOOKEEPER_TICK_TIME: 2000
+  ZOOKEEPER_INIT_LIMIT: 10
+  ZOOKEEPER_SYNC_LIMIT: 5
+  ZOOKEEPER_SERVERS: zookeeper:2888:3888;zookeeper-2:2888:3888;zookeeper-3:2888:3888
+
+x-kafka-environment: &kafka-environment
+  KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181,zookeeper-2:2181,zookeeper-3:2181
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+  KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_MIN_INSYNC_REPLICAS: 1
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_NUM_PARTITIONS: 3
+
 services:
   db:
     image: postgres:16-alpine
@@ -19,9 +40,16 @@ services:
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     container_name: skilllink-rabbitmq
+    hostname: ${RABBITMQ_PRIMARY_HOSTNAME:-rabbitmq}
+    networks:
+      default:
+        aliases:
+          - ${RABBITMQ_PRIMARY_HOSTNAME:-rabbitmq}
     ports:
       - "5672:5672"
       - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-guest}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
@@ -31,6 +59,39 @@ services:
       timeout: 5s
       retries: 5
 
+  rabbitmq-2:
+    image: rabbitmq:3.13-management-alpine
+    container_name: skilllink-rabbitmq-2
+    hostname: rabbitmq-2
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      RABBITMQ_PRIMARY_HOSTNAME: ${RABBITMQ_PRIMARY_HOSTNAME:-rabbitmq}
+    volumes:
+      - rabbitmq-data:/rabbitmq-seed:ro
+      - rabbitmq-peer-data:/var/lib/rabbitmq
+      - ./deploy/rabbitmq/peer.conf:/etc/rabbitmq/conf.d/30-peer.conf:ro
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ ! -s /var/lib/rabbitmq/.erlang.cookie ]; then
+          install -m 400 -o rabbitmq -g rabbitmq /rabbitmq-seed/.erlang.cookie /var/lib/rabbitmq/.erlang.cookie.tmp
+          mv /var/lib/rabbitmq/.erlang.cookie.tmp /var/lib/rabbitmq/.erlang.cookie
+        fi
+        if ! cmp -s /rabbitmq-seed/.erlang.cookie /var/lib/rabbitmq/.erlang.cookie; then
+          printf '%s\n' 'La identidad del par RabbitMQ pertenece a otro clúster.' >&2
+          exit 1
+        fi
+        exec docker-entrypoint.sh rabbitmq-server
+    healthcheck:
+      test: ["CMD-SHELL", "rabbitmq-diagnostics -q check_running && rabbitmqctl -q cluster_status --formatter json | grep -Fq \"rabbit@$${RABBITMQ_PRIMARY_HOSTNAME}\""]
+      interval: 10s
+      timeout: 8s
+      retries: 8
+      start_period: 20s
+
   # -------------------------------------------------------------
   # Plataforma Apache Kafka (Evaluación 3)
   # -------------------------------------------------------------
@@ -38,54 +99,100 @@ services:
     image: confluentinc/cp-zookeeper:7.5.0
     container_name: skilllink-zookeeper
     environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-      ZOOKEEPER_TICK_TIME: 2000
+      <<: *zookeeper-environment
+      ZOOKEEPER_SERVER_ID: 1
     ports:
       - "2181:2181"
+
+  zookeeper-2:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: skilllink-zookeeper-2
+    environment:
+      <<: *zookeeper-environment
+      ZOOKEEPER_SERVER_ID: 2
+    ports:
+      - "2182:2181"
+
+  zookeeper-3:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: skilllink-zookeeper-3
+    environment:
+      <<: *zookeeper-environment
+      ZOOKEEPER_SERVER_ID: 3
+    ports:
+      - "2183:2181"
 
   kafka:
     image: confluentinc/cp-kafka:7.5.0
     container_name: skilllink-kafka
-    depends_on:
+    depends_on: &kafka-zookeeper-dependencies
       - zookeeper
+      - zookeeper-2
+      - zookeeper-3
     ports:
       - "9092:9092"
       - "29092:29092"
     environment:
+      <<: *kafka-environment
       KAFKA_BROKER_ID: 1
-      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_NUM_PARTITIONS: 3
+    healthcheck: &kafka-healthcheck
+      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:29092", "--list"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  kafka-2:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: skilllink-kafka-2
+    depends_on: *kafka-zookeeper-dependencies
+    ports:
+      - "9093:9092"
+    environment:
+      <<: *kafka-environment
+      KAFKA_BROKER_ID: 2
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:29092,PLAINTEXT_HOST://localhost:9093
+    healthcheck: *kafka-healthcheck
+
+  kafka-3:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: skilllink-kafka-3
+    depends_on: *kafka-zookeeper-dependencies
+    ports:
+      - "9094:9092"
+    environment:
+      <<: *kafka-environment
+      KAFKA_BROKER_ID: 3
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:29092,PLAINTEXT_HOST://localhost:9094
+    healthcheck: *kafka-healthcheck
 
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
     container_name: skilllink-kafka-ui
-    depends_on:
-      - kafka
+    depends_on: &kafka-ready
+      kafka:
+        condition: service_healthy
+      kafka-2:
+        condition: service_healthy
+      kafka-3:
+        condition: service_healthy
     ports:
       - "8085:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: skilllink-cluster
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
-      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092,kafka-2:29092,kafka-3:29092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181,zookeeper-2:2181,zookeeper-3:2181
 
   core-service:
     build: ./skilllink-core-service
     container_name: skilllink-core-service
     depends_on:
+      <<: *kafka-ready
       db:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
-      kafka:
-        condition: service_started
     ports:
       - "8080:8080"
     environment:
@@ -99,22 +206,22 @@ services:
       RABBITMQ_PORT: 5672
       RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-guest}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-guest}
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092,kafka-2:29092,kafka-3:29092}
+      KAFKA_TOPIC_REPLICATION_FACTOR: 3
       NOTIFICATION_SERVICE_URL: http://notification-service:8081
       RABBITMQ_ADMIN_URL: http://rabbitmq-admin:8082
-      # Valores del tenant (ver docs/AZURE-ENTRA-ID.md)
-      JWT_ISSUER: ${JWT_ISSUER:-https://login.microsoftonline.com/common/v2.0}
-      JWT_AUDIENCE: ${JWT_AUDIENCE:-configurar}
+      # Identificadores públicos del mismo registro de Entra ID que usa el frontend local.
+      JWT_ISSUER: ${JWT_ISSUER:-https://login.microsoftonline.com/72fd0b5a-8a6a-4cff-89f6-bde961f7e250/v2.0}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-393a4087-9e4d-41c4-a0ce-1755b1ba0d2f}
       JWT_JWK_SET_URI: ${JWT_JWK_SET_URI:-https://login.microsoftonline.com/common/discovery/v2.0/keys}
 
   notification-service:
     build: ./skilllink-notification-service
     container_name: skilllink-notification-service
     depends_on:
+      <<: *kafka-ready
       rabbitmq:
         condition: service_healthy
-      kafka:
-        condition: service_started
     ports:
       - "8081:8081"
     environment:
@@ -122,7 +229,7 @@ services:
       RABBITMQ_PORT: 5672
       RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-guest}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-guest}
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092,kafka-2:29092,kafka-3:29092}
 
   rabbitmq-admin:
     build: ./skilllink-rabbitmq-admin
@@ -135,19 +242,21 @@ services:
     environment:
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
+      RABBITMQ_MANAGEMENT_URL: http://rabbitmq:15672
       RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-guest}
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-guest}
 
   kafka-admin:
     build: ./skilllink-kafka-admin
     container_name: skilllink-kafka-admin
-    depends_on:
-      kafka:
-        condition: service_started
+    depends_on: *kafka-ready
     ports:
-      - "8083:8083"
+      - "127.0.0.1:8083:8083"
     environment:
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:29092,kafka-2:29092,kafka-3:29092}
 
 volumes:
   skilllink-data:
+  rabbitmq-data:
+    name: ${RABBITMQ_PRIMARY_VOLUME:-skilllink-rabbitmq-data}
+  rabbitmq-peer-data:

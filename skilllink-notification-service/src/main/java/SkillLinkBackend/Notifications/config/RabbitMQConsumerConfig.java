@@ -1,5 +1,9 @@
 package SkillLinkBackend.Notifications.config;
 
+import SkillLinkBackend.Notifications.events.PublicacionCreadaEvent;
+import SkillLinkBackend.Notifications.events.PublicacionEliminadaEvent;
+import SkillLinkBackend.Notifications.events.SuscripcionCreadaEvent;
+import SkillLinkBackend.Notifications.events.UsuarioRegistradoEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -11,10 +15,14 @@ import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.core.TopicExchange;
 import org.springframework.amqp.rabbit.config.SimpleRabbitListenerContainerFactory;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
+import org.springframework.amqp.support.converter.DefaultJackson2JavaTypeMapper;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
+import org.springframework.amqp.support.converter.SimpleMessageConverter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.util.Map;
 
 @Configuration
 public class RabbitMQConsumerConfig {
@@ -118,16 +126,37 @@ public class RabbitMQConsumerConfig {
         ObjectMapper objectMapper = new ObjectMapper();
         objectMapper.registerModule(new JavaTimeModule());
         objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        return new Jackson2JsonMessageConverter(objectMapper);
+        String producerPackage = "SkillLinkBackend.SkillLink.messaging.events.";
+        var typeMapper = new DefaultJackson2JavaTypeMapper();
+        typeMapper.setIdClassMapping(Map.of(
+                producerPackage + "PublicacionCreadaEvent", PublicacionCreadaEvent.class,
+                producerPackage + "PublicacionEliminadaEvent", PublicacionEliminadaEvent.class,
+                producerPackage + "SuscripcionCreadaEvent", SuscripcionCreadaEvent.class,
+                producerPackage + "UsuarioRegistradoEvent", UsuarioRegistradoEvent.class
+        ));
+        var converter = new Jackson2JsonMessageConverter(objectMapper);
+        converter.setJavaTypeMapper(typeMapper);
+        return converter;
     }
 
     @Bean
     public SimpleRabbitListenerContainerFactory rabbitListenerContainerFactory(
             ConnectionFactory connectionFactory,
             MessageConverter jsonMessageConverter) {
+        return listenerFactory(connectionFactory, jsonMessageConverter);
+    }
+
+    @Bean
+    public SimpleRabbitListenerContainerFactory rabbitDlqListenerContainerFactory(ConnectionFactory connectionFactory) {
+        return listenerFactory(connectionFactory, new SimpleMessageConverter());
+    }
+
+    private SimpleRabbitListenerContainerFactory listenerFactory(
+            ConnectionFactory connectionFactory,
+            MessageConverter messageConverter) {
         SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
         factory.setConnectionFactory(connectionFactory);
-        factory.setMessageConverter(jsonMessageConverter);
+        factory.setMessageConverter(messageConverter);
         factory.setDefaultRequeueRejected(false);
         return factory;
     }

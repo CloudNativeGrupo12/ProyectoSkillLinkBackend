@@ -1,8 +1,10 @@
 package SkillLinkBackend.KafkaAdmin.controller;
 
 import SkillLinkBackend.KafkaAdmin.models.dto.ConsumerGroupLagDTO;
+import SkillLinkBackend.KafkaAdmin.models.dto.BrokerInfoDTO;
 import SkillLinkBackend.KafkaAdmin.models.dto.TopicInfoDTO;
 import SkillLinkBackend.KafkaAdmin.models.requests.CrearTopicRequest;
+import SkillLinkBackend.KafkaAdmin.models.requests.ModificarTopicRequest;
 import SkillLinkBackend.KafkaAdmin.services.KafkaAdminService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -10,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -43,6 +46,11 @@ public class KafkaAdminController {
         return ResponseEntity.ok(kafkaAdminService.listarTopicos());
     }
 
+    @GetMapping("/brokers")
+    public List<BrokerInfoDTO> listarBrokers() {
+        return kafkaAdminService.listarBrokers();
+    }
+
     @GetMapping("/topics/{nombre}")
     public ResponseEntity<TopicInfoDTO> obtenerDetalleTopico(@PathVariable String nombre) {
         return ResponseEntity.ok(kafkaAdminService.obtenerDetalleTopico(nombre));
@@ -64,6 +72,19 @@ public class KafkaAdminController {
         kafkaAdminService.eliminarTopico(nombre);
         return ResponseEntity.ok(Map.of(
                 "mensaje", "Tópico '" + nombre + "' eliminado exitosamente del clúster."
+        ));
+    }
+
+    @PatchMapping("/topics/{nombre}")
+    public ResponseEntity<Map<String, Object>> modificarTopico(@PathVariable String nombre,
+            @RequestBody ModificarTopicRequest request) {
+        boolean reasignacionSolicitada = kafkaAdminService.modificarTopico(nombre, request);
+        return ResponseEntity.ok(Map.of(
+                "mensaje", reasignacionSolicitada
+                        ? "Cambios recibidos. Kafka está reasignando las réplicas."
+                        : "Cambios aplicados al tópico.",
+                "nombre", nombre,
+                "reasignacionReplicasSolicitada", reasignacionSolicitada
         ));
     }
 
